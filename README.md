@@ -1,6 +1,6 @@
 # LLaFEA: Frame-Event Complementary Fusion for Fine-Grained Spatiotemporal Understanding in LMMs
 
-## ICCV2025
+## ICCV 2025
 
 ### [arXiv Paper](https://arxiv.org/pdf/2503.06934)
 
@@ -103,10 +103,12 @@ The final output directory loads directly with `llafea.infer`. Resume a distribu
 If you find this repository/work helpful in your research, welcome to cite this paper and give a ⭐.
 
 ```
-@article{zhou2025llafea,
-  title={LLaFEA: Frame-Event Complementary Fusion for Fine-Grained Spatiotemporal Understanding in LMMs},
-  author={Zhou, Hanyu and Lee, Gim Hee},
-  journal={arXiv preprint arXiv:2503.06934},
-  year={2025}
+@InProceedings{Zhou_2025_ICCV,
+    author    = {Zhou, Hanyu and Lee, Gim Hee},
+    title     = {LLaFEA: Frame-Event Complementary Fusion for Fine-Grained Spatiotemporal Understanding in LMMs},
+    booktitle = {Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV)},
+    month     = {October},
+    year      = {2025},
+    pages     = {22294-22304}
 }
 ```
