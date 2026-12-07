@@ -1,0 +1,14 @@
+{
+  "lighting": "Day",
+  "start": 0.0,
+  "end": 6.0,
+  "time_reference": "clip",
+  "event_size": [
+    1200,
+    624
+  ],
+  "event_window_ms": 50,
+  "question": "Where does the object first seen at <246,345> at 0.007s go in this clip? Return its visibility interval and the pixel xyxy box at each of the first, middle, and last observations, using clip-relative seconds.",
+  "video": "video.mp4",
+  "events": "events.h5"
+}

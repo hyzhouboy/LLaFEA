@@ -1,0 +1,14 @@
+{
+  "lighting": "Day",
+  "start": 0.0,
+  "end": 6.0,
+  "time_reference": "clip",
+  "event_size": [
+    640,
+    480
+  ],
+  "event_window_ms": 50,
+  "question": "For the car near <266,240> at 0.026s, what time interval is it visible, and what are its pixel xyxy bounding boxes at the first, middle, and last observations? Include the timestamp for each box.",
+  "video": "video.mp4",
+  "events": "events.h5"
+}

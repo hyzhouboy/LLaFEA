@@ -1,0 +1,8 @@
+torch>=2.7,<3
+transformers==4.57.6
+accelerate>=1.6,<2
+numpy>=1.26,<3
+Pillow>=10,<13
+av>=13,<17
+h5py>=3.11,<4
+hdf5plugin>=5,<8

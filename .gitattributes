@@ -1,0 +1,2 @@
+demos/**/*.mp4 filter=lfs diff=lfs merge=lfs -text
+demos/**/*.h5 filter=lfs diff=lfs merge=lfs -text
