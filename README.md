@@ -30,11 +30,13 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-Run the commands below from the repository root. Copy the `ckpt` folder from the [weights collection](https://huggingface.co/HYzhou123/LLaFEA) to `checkpoints/llafea-high-resolution`. For training, place the [full dataset package](https://huggingface.co/datasets/HYzhou123/RealEvent-ST) in `dataset/`, including both media subdirectories. 
+Run the commands below from the repository root. Copy the model weights from the [weights collection](https://huggingface.co/HYzhou123/LLaFEA) to `checkpoints/ckpt`. For training, place the [full dataset package](https://huggingface.co/datasets/HYzhou123/RealEvent-ST) in `dataset/`, including both media subdirectories.
+
 
 ## Demo
 
-These two training clips show the synchronized RGB and event inputs alongside the high-resolution checkpoint's predicted visibility interval and three boxes. Each video pauses at the predicted timestamps and shows the corresponding box on both panels. Select a preview to open the MP4.
+These two training clips show predictions from the released checkpoint. Each video pauses at the three predicted timestamps and shows the corresponding box on both synchronized inputs. Select a preview to open the MP4.
+
 
 **Day 1**
 
@@ -51,10 +53,10 @@ These two training clips show the synchronized RGB and event inputs alongside th
 The inference command reads the question and media paths from `example.json`.
 
 ```bash
-python -m llafea.infer --checkpoint checkpoints/llafea-high-resolution \
+python -m llafea.infer --checkpoint checkpoints/ckpt \
   --example demos/day-1/example.json
 
-python -m llafea.infer --checkpoint checkpoints/llafea-high-resolution \
+python -m llafea.infer --checkpoint checkpoints/ckpt \
   --example demos/day-2/example.json
 ```
 
@@ -64,13 +66,13 @@ For your own inputs, use `--video`, `--events`, and `--question`. For raw HDF5 e
 
 ### Initial training
 
-Create a high-resolution initialization from the pretrained backbones. To use local backbone copies, pass `--language-model` and `--vision-model` with their paths.
+Create a high-resolution initialization from pretrained Qwen3-4B and two independent copies of pretrained CLIP ViT-L/14. This initializes the fusion, projection, and spatiotemporal conditioning layers from scratch. To use local backbone copies, pass `--language-model` and `--vision-model` with their paths.
 
 ```bash
 python -m scripts.initialize_high_resolution checkpoints/llafea-init
 ```
 
-Run full fine-tuning with eight GPUs and FSDP. The published `data.jsonl` contains all 184 question–answer pairs. Media paths resolve from the manifest directory. Pass `--eval-manifest` if you have a separate evaluation set.
+Run full fine-tuning with eight GPUs and FSDP. This command uses all 552 annotations in `dataset/Self-built/data.jsonl`, with 184 each for STG, DC, and VQA. Media paths resolve from the manifest directory. Pass `--eval-manifest` if you have a separate evaluation set.
 
 ```bash
 FSDP_STATE_DICT_TYPE=SHARDED_STATE_DICT \
@@ -78,22 +80,23 @@ torchrun --standalone --nproc_per_node=8 -m llafea.train \
   --fsdp --bf16 --epochs 16 --batch-size 1 --gradient-accumulation 3 \
   --learning-rate 1.5e-5 --save-steps 56 --seed 42 \
   --checkpoint checkpoints/llafea-init \
-  --train-manifest dataset/data.jsonl \
+  --train-manifest dataset/Self-built/data.jsonl \
   --output-dir outputs/llafea-high-resolution
 ```
 
-### Continue training on the mixed set
+### Train on the mixed set
 
-Place the archived cleaned-label high-resolution checkpoint in `checkpoints/llafea-cleaned-initial`. The `dataset/train.jsonl` manifest contains the 341 STG annotations used for the 50-epoch run.
+The released checkpoint was trained for 50 epochs on all 1,086 annotations in `dataset/data.jsonl`, with 362 each for STG, DC, and VQA. Qwen3 and both CLIP encoders start from pretrained weights. The fusion, projection, and spatiotemporal conditioning layers start from scratch. This recipe uses eight 80 GB GPUs and completes 2,300 optimizer steps.
 
 ```bash
 FSDP_STATE_DICT_TYPE=SHARDED_STATE_DICT \
 torchrun --standalone --nproc_per_node=8 -m llafea.train \
-  --fsdp --bf16 --epochs 50 --batch-size 1 --gradient-accumulation 3 \
-  --learning-rate 5e-6 --save-steps 150 --seed 42 \
-  --checkpoint checkpoints/llafea-cleaned-initial \
-  --train-manifest dataset/train.jsonl \
-  --output-dir outputs/llafea-mixed-50ep
+  --fsdp --bf16 --epochs 50 --batch-size 1 --gradient-accumulation 3 --workers 2 \
+  --learning-rate 1.5e-5 --save-steps 230 --seed 42 --no-gradient-checkpointing \
+  --vision-image-size 392 --video-frames 10 --event-frames 20 --patch-grid 8 \
+  --preprocess-cache outputs/llafea-mixed-cache \
+  --train-manifest dataset/data.jsonl \
+  --output-dir outputs/llafea-dual-clip-mixed
 ```
 
 The final output directory loads directly with `llafea.infer`. Resume a distributed run with `--resume-from-checkpoint` and the corresponding `checkpoint-*` directory. For a single GPU, launch `python -m llafea.train`, omit `--fsdp`, and adjust batch size and accumulation for available memory.

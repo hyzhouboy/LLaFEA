@@ -1,4 +1,5 @@
 import math
+from copy import deepcopy
 
 import torch
 from torch import nn
@@ -30,6 +31,7 @@ class LLaFEAConfig(PretrainedConfig):
         patch_grid=6,
         fusion_width=512,
         fusion_heads=8,
+        separate_vision_encoders=True,
         **kwargs,
     ):
         kwargs["tie_word_embeddings"] = False
@@ -47,12 +49,18 @@ class LLaFEAConfig(PretrainedConfig):
         self.patch_grid = patch_grid
         self.fusion_width = fusion_width
         self.fusion_heads = fusion_heads
+        self.separate_vision_encoders = separate_vision_encoders
         if min(video_frames, event_frames, patch_grid, fusion_width, fusion_heads) < 1:
             raise ValueError("Frame counts, patch grid, fusion width and head count must be positive.")
         if patch_grid > self.vision_config.image_size // self.vision_config.patch_size:
             raise ValueError("patch_grid exceeds the vision encoder's patch grid.")
         if fusion_width % fusion_heads:
             raise ValueError("fusion_width must be divisible by fusion_heads.")
+
+    @classmethod
+    def from_dict(cls, config_dict, **kwargs):
+        # Older checkpoints store only the RGB encoder's parameter names.
+        return super().from_dict({"separate_vision_encoders": False, **config_dict}, **kwargs)
 
 
 class SpatiotemporalMapper(nn.Module):
@@ -109,7 +117,7 @@ class LLaFEAForConditionalGeneration(PreTrainedModel):
     accepts_loss_kwargs = False
     _tied_weights_keys = ["language_model.lm_head.weight"]
 
-    def __init__(self, config, language_model=None, vision_model=None):
+    def __init__(self, config, language_model=None, vision_model=None, event_vision_model=None):
         super().__init__(config)
         self.language_model = (
             language_model if language_model is not None
@@ -120,6 +128,10 @@ class LLaFEAForConditionalGeneration(PreTrainedModel):
         self.vision_model = (
             vision_model if vision_model is not None else CLIPVisionModel(config.vision_config)
         )
+        if config.separate_vision_encoders:
+            self.event_vision_model = (
+                event_vision_model if event_vision_model is not None else CLIPVisionModel(config.vision_config)
+            )
         self.mapper = SpatiotemporalMapper(config)
         self.spatial_fusion = AttentionFusion(config)
         self.temporal_fusion = AttentionFusion(config)
@@ -134,54 +146,82 @@ class LLaFEAForConditionalGeneration(PreTrainedModel):
         self.post_init()
 
     @classmethod
+    def from_pretrained(cls, *args, **kwargs):
+        loaded = super().from_pretrained(*args, **kwargs)
+        model = loaded[0] if kwargs.get("output_loading_info") else loaded
+        if not model.config.separate_vision_encoders:
+            model.event_vision_model = deepcopy(model.vision_model)
+            model.config.separate_vision_encoders = True
+        return loaded
+
+    @staticmethod
+    def _resize_vision_positions(vision, image_size):
+        embeddings = vision.vision_model.embeddings
+        if image_size < embeddings.patch_size or image_size % embeddings.patch_size:
+            raise ValueError("Vision image size must be a positive multiple of the CLIP patch size.")
+        if image_size == embeddings.image_size:
+            return
+        old = embeddings.position_embedding.weight.detach()
+        grid = image_size // embeddings.patch_size
+        placeholder = old.new_empty((1, 1 + grid ** 2, old.shape[1]))
+        with torch.no_grad():
+            positions = embeddings.interpolate_pos_encoding(placeholder, image_size, image_size).squeeze(0)
+        embeddings.position_embedding = nn.Embedding.from_pretrained(positions, freeze=False)
+        embeddings.position_embedding._is_hf_initialized = True
+        embeddings.position_ids = torch.arange(len(positions), device=positions.device)[None]
+        embeddings.image_size = vision.config.image_size = image_size
+        embeddings.num_patches = grid ** 2
+        embeddings.num_positions = len(positions)
+
+    @classmethod
     def from_backbones(
         cls, language_path=DEFAULT_LANGUAGE_MODEL, vision_path=DEFAULT_VISION_MODEL,
-        *, dtype=torch.float32, **config_kwargs,
+        *, dtype=torch.float32, vision_image_size=None, **config_kwargs,
     ):
         language = AutoModelForCausalLM.from_pretrained(language_path, dtype=dtype)
         if not isinstance(language.config, Qwen3Config):
             raise ValueError(f"{language_path} must be a text-only Qwen3 checkpoint.")
         vision = CLIPVisionModel.from_pretrained(vision_path, dtype=dtype)
+        if vision_image_size is not None:
+            cls._resize_vision_positions(vision, vision_image_size)
+        event_vision = deepcopy(vision)
         config = LLaFEAConfig(
             language_config=language.config, vision_config=vision.config, **config_kwargs,
         )
-        model = cls(config, language_model=language, vision_model=vision)
+        model = cls(config, language_model=language, vision_model=vision, event_vision_model=event_vision)
         return model.to(dtype=dtype)
 
     def _visual_patches(self, video_pixels, event_pixels, video_present, event_present):
-        weight = self.vision_model.vision_model.embeddings.patch_embedding.weight
+        if video_pixels is None and event_pixels is None:
+            raise ValueError("The batch must contain at least one visual stream.")
+        return (
+            self._encode_stream(self.vision_model, video_pixels, video_present, self.config.video_frames),
+            self._encode_stream(self.event_vision_model, event_pixels, event_present, self.config.event_frames),
+        )
+
+    def _encode_stream(self, encoder, pixels, present, count):
+        embeddings = encoder.vision_model.embeddings
+        weight = embeddings.patch_embedding.weight
         grid = self.config.patch_grid
         width = self.config.vision_config.hidden_size
-        streams = (
-            (video_pixels, video_present, self.config.video_frames),
-            (event_pixels, event_present, self.config.event_frames),
-        )
-        selections = []
-        frames = []
-        for pixels, present, count in streams:
-            indices = present.nonzero(as_tuple=True)[0]
-            selections.append((indices, present.shape[0], count))
-            if pixels is not None and indices.numel():
-                frames.append(pixels.index_select(0, indices).flatten(0, 1))
-        if not frames:
-            raise ValueError("The batch must contain at least one visual stream.")
-        # A single shared encoder call also keeps FSDP's collective order
-        # consistent when workers receive different combinations of streams.
-        pixels = (frames[0] if len(frames) == 1 else torch.cat(frames)).to(dtype=weight.dtype)
-        hidden = self.vision_model(pixel_values=pixels).last_hidden_state[:, 1:]
-        native_grid = self.config.vision_config.image_size // self.config.vision_config.patch_size
+        output_shape = (present.shape[0], count, grid ** 2, width)
+        indices = present.nonzero(as_tuple=True)[0]
+        if indices.numel():
+            frames = pixels.index_select(0, indices).flatten(0, 1).to(dtype=weight.dtype)
+        elif torch.distributed.is_initialized():
+            # Every rank runs both encoders in the same order, even if a rank
+            # has no samples for this stream. The placeholder is discarded.
+            size = embeddings.image_size
+            frames = weight.new_zeros((1, self.config.vision_config.num_channels, size, size))
+        else:
+            return weight.new_zeros(output_shape)
+        hidden = encoder(pixel_values=frames).last_hidden_state[:, 1:]
+        native_grid = embeddings.image_size // embeddings.patch_size
         hidden = hidden.transpose(1, 2).reshape(-1, width, native_grid, native_grid)
         hidden = F.adaptive_avg_pool2d(hidden, (grid, grid)).flatten(2).transpose(1, 2)
-        hidden = self.vision_model.vision_model.post_layernorm(hidden)
-        patches = []
-        offset = 0
-        for indices, batch_size, count in selections:
-            size = indices.numel() * count
-            encoded = hidden[offset:offset + size].reshape(indices.numel(), count, grid ** 2, width)
-            destination = hidden.new_zeros((batch_size, count, grid ** 2, width))
-            patches.append(destination.index_copy(0, indices, encoded))
-            offset += size
-        return patches
+        hidden = encoder.vision_model.post_layernorm(hidden)
+        encoded = hidden[:indices.numel() * count].reshape(indices.numel(), count, grid ** 2, width)
+        return hidden.new_zeros(output_shape).index_copy(0, indices, encoded)
 
     @staticmethod
     def _resize_time(features, count):

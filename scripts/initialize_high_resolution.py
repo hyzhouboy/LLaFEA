@@ -24,9 +24,10 @@ def resize_model(source):
     old_native = config.vision_config.image_size // config.vision_config.patch_size
     config.vision_config.image_size = 392
     native = config.vision_config.image_size // config.vision_config.patch_size
-    vision_embedding = 'vision_model.vision_model.embeddings.position_embedding.weight'
-    weights = saved[vision_embedding]
-    saved[vision_embedding] = torch.cat([weights[:1], resize_grid(weights[1:], old_native, native)])
+    for encoder in ('vision_model', 'event_vision_model'):
+        key = f'{encoder}.vision_model.embeddings.position_embedding.weight'
+        weights = saved[key]
+        saved[key] = torch.cat([weights[:1], resize_grid(weights[1:], old_native, native)])
 
     old_grid, config.patch_grid = config.patch_grid, 8
     new_grid = config.patch_grid
@@ -55,11 +56,15 @@ def main():
     set_seed(args.seed)
     if args.checkpoint:
         source = LLaFEAForConditionalGeneration.from_pretrained(args.checkpoint, dtype=torch.float32)
+        target = resize_model(source)
     else:
-        source = LLaFEAForConditionalGeneration.from_backbones(args.language_model, args.vision_model)
+        target = LLaFEAForConditionalGeneration.from_backbones(
+            args.language_model, args.vision_model,
+            vision_image_size=392, video_frames=10, event_frames=20, patch_grid=8,
+        )
     tokenizer = AutoTokenizer.from_pretrained(args.checkpoint or args.language_model, fix_mistral_regex=False)
     images = CLIPImageProcessor.from_pretrained(args.checkpoint or args.vision_model)
-    resize_model(source).save_pretrained(args.output)
+    target.save_pretrained(args.output)
     tokenizer.save_pretrained(args.output)
     images.save_pretrained(args.output)
 

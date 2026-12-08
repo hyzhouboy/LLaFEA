@@ -1,1 +1,1 @@
-"""LLaFEA with a Qwen3 language backbone and a shared vision encoder."""
+"""LLaFEA with a Qwen3 language backbone and independent RGB and event encoders."""

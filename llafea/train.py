@@ -27,6 +27,8 @@ def main():
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--language-model", default=DEFAULT_LANGUAGE_MODEL)
     parser.add_argument("--vision-model", default=DEFAULT_VISION_MODEL)
+    parser.add_argument("--vision-image-size", type=int,
+                        help="Input size for a new model. Resize the pretrained CLIP position embeddings.")
     parser.add_argument("--checkpoint", help="Initialize from an existing full LLaFEA checkpoint.")
     parser.add_argument("--resume-from-checkpoint", help="Resume model, optimizer and trainer state.")
     parser.add_argument("--epochs", type=float, default=1)
@@ -100,6 +102,7 @@ def main():
             model = LLaFEAForConditionalGeneration.from_backbones(
                 args.language_model,
                 args.vision_model,
+                vision_image_size=args.vision_image_size,
                 video_frames=args.video_frames,
                 event_frames=args.event_frames,
                 patch_grid=args.patch_grid,
